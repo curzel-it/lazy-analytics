@@ -1,5 +1,5 @@
 use crate::store::Store;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -74,6 +74,33 @@ pub fn recent(store: &Store, name: Option<&str>, before: i64, limit: i64) -> rus
         }))
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map(Value::from)
+}
+
+/// One session: where it ran and every event it reported, oldest first. `Null` when there is no such session.
+pub fn session(store: &Store, id: &str) -> rusqlite::Result<Value> {
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+    let found = conn
+        .query_row(
+            "SELECT id, install, platform, version, build, os, device, display, user, started_at, last_seen_at FROM analytics_sessions WHERE id = ?",
+            [id],
+            |r| {
+                let text = |i: usize| r.get::<_, Option<String>>(i);
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "install": text(1)?, "platform": text(2)?, "version": text(3)?, "build": text(4)?,
+                    "os": text(5)?, "device": text(6)?, "display": text(7)?, "user": text(8)?,
+                    "startedAt": r.get::<_, i64>(9)?, "lastSeenAt": r.get::<_, i64>(10)?,
+                }))
+            },
+        )
+        .optional()?;
+    let Some(mut found) = found else { return Ok(Value::Null) };
+    let mut statement = conn.prepare("SELECT at, name, payload FROM analytics_events WHERE session = ? ORDER BY at, id LIMIT 2000")?;
+    let rows = statement.query_map([id], |r| {
+        let payload: Option<String> = r.get(2)?;
+        Ok(json!({ "at": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "payload": payload.and_then(|p| serde_json::from_str::<Value>(&p).ok()) }))
+    })?;
+    found["events"] = rows.collect::<rusqlite::Result<Vec<_>>>()?.into();
+    Ok(found)
 }
 
 /// Everything the dashboard shows for `window`.
@@ -188,9 +215,9 @@ pub fn report(store: &Store, window: Window) -> rusqlite::Result<Value> {
         }
     }
 
-    let breakdown = |column: &str| -> rusqlite::Result<Value> {
+    let breakdown = |expression: &str| -> rusqlite::Result<Value> {
         let mut statement = conn.prepare(&format!(
-            "SELECT COALESCE({column}, '?') AS k, COUNT(*), COUNT(DISTINCT install) FROM analytics_sessions WHERE started_at >= ? GROUP BY k ORDER BY 2 DESC LIMIT 12"
+            "SELECT COALESCE({expression}, '?') AS k, COUNT(*), COUNT(DISTINCT install) FROM analytics_sessions WHERE started_at >= ? GROUP BY k ORDER BY 2 DESC LIMIT 12"
         ))?;
         let rows = statement.query_map([from], |r| Ok(json!({ "key": r.get::<_, String>(0)?, "sessions": r.get::<_, i64>(1)?, "installs": r.get::<_, i64>(2)? })))?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map(Value::from)
@@ -227,6 +254,10 @@ pub fn report(store: &Store, window: Window) -> rusqlite::Result<Value> {
         "params": params,
         "platforms": breakdown("platform")?,
         "builds": breakdown("build")?,
+        "versions": breakdown("COALESCE(version || ' (' || build || ')', version, build)")?,
+        "systems": breakdown("os")?,
+        "devices": breakdown("device")?,
+        "displays": breakdown("display")?,
         "durations": durations,
     }))
 }
@@ -263,6 +294,15 @@ mod tests {
         assert_eq!(latest[0]["payload"]["method"], "email");
         assert_eq!(recent(&store, None, now + 1, 10).unwrap().as_array().unwrap().len(), 3);
         assert_eq!(r["platforms"][0]["key"], "ios");
+        assert_eq!(r["devices"][0]["key"], "?");
+        let one = session(&store, "s1").unwrap();
+        assert_eq!(one["platform"], "ios");
+        assert_eq!(one["events"][1]["payload"]["game"], "fetch");
+        assert!(session(&store, "nope").unwrap().is_null());
+        let twice = parse(br#"{"install":"a","session":"s1","events":[{"name":"tap","id":"e1"},{"name":"tap","id":"e1"},{"name":"tap"}]}"#, Source::Client).unwrap();
+        store.record(&twice, now).unwrap();
+        store.record(&twice, now).unwrap();
+        assert_eq!(recent(&store, Some("tap"), now + 1, 10).unwrap().as_array().unwrap().len(), 3);
         assert_eq!(r["daily"].as_array().unwrap().len(), 7);
         assert_eq!(r["daily"][6]["server"]["signup"], 1);
     }

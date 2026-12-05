@@ -3,9 +3,9 @@ use crate::dashboard::DashboardConfig;
 use crate::events::{parse, Source};
 use crate::http::{read_request, write_response, Request, Response};
 use crate::limiter::Limiter;
-use crate::report::{recent, report, Window};
+use crate::report::{recent, report, session, Window};
 use crate::store::Store;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +22,7 @@ fn now() -> i64 {
 /// - `POST /api/events` a batch of events: anonymous from anyone, naming users only from this machine
 /// - `GET /api/report?days=30&tz=60` the dashboard's numbers, for admins only
 /// - `GET /api/events?name=&before=&limit=100` the latest events with their payloads, for admins only
+/// - `GET /api/session?id=` one session and all its events in order, for admins only
 pub struct Server {
     store: Store,
     admin: Box<dyn AdminCheck>,
@@ -36,7 +37,7 @@ impl Server {
         Server {
             store,
             admin: Box::new(admin),
-            dashboard: DashboardConfig { title: "Analytics".into(), token_key: None },
+            dashboard: DashboardConfig { title: "Analytics".into(), token_key: None, remember: false },
             retention_days: None,
             limiter: Limiter::new(120),
         }
@@ -103,7 +104,21 @@ impl Server {
                     }
                 }
             }
-            (_, "/" | "/api/events" | "/api/report") => Response::json(405, &json!({ "error": "methodNotAllowed" })),
+            ("GET", "/api/session") => {
+                if !self.admin.is_admin(request) {
+                    return Response::json(403, &json!({ "error": "notAdmin" }));
+                }
+                let id = request.query.get("id").map(String::as_str).unwrap_or("");
+                match session(&self.store, id) {
+                    Ok(Value::Null) => Response::json(404, &json!({ "error": "notFound" })),
+                    Ok(body) => Response::json(200, &body),
+                    Err(error) => {
+                        eprintln!("[analytics] {error}");
+                        Response::json(500, &json!({ "error": "serverError" }))
+                    }
+                }
+            }
+            (_, "/" | "/api/events" | "/api/report" | "/api/session") => Response::json(405, &json!({ "error": "methodNotAllowed" })),
             _ => Response::json(404, &json!({ "error": "notFound" })),
         }
     }

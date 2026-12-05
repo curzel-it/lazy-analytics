@@ -23,6 +23,9 @@ pub struct Event {
     pub payload: Option<Value>,
     /// How many milliseconds before the batch arrived it happened.
     pub ago: i64,
+    /// The device's own id for it, unique within its install: an event sent twice (a beacon whose
+    /// fate the device can't know, then a retry) is kept once.
+    pub id: Option<String>,
 }
 
 /// What one request reports: a device's session and the events since its last batch. A batch with no
@@ -34,7 +37,15 @@ pub struct Batch {
     pub session: Option<String>,
     pub user: Option<String>,
     pub platform: Option<String>,
+    /// The app's version as people see it (`1.5`); `build` is its build number.
+    pub version: Option<String>,
     pub build: Option<String>,
+    /// The operating system and its version (`iOS 18.2`).
+    pub os: Option<String>,
+    /// The device's kind or model (`iPhone`, `Pixel 8`).
+    pub device: Option<String>,
+    /// The screen in CSS pixels and its pixel ratio (`390x844@3`).
+    pub display: Option<String>,
     pub events: Vec<Event>,
 }
 
@@ -70,6 +81,7 @@ pub fn parse(body: &[u8], source: Source) -> Option<Batch> {
                     user: short(e.get("user"), 80),
                     payload: e.get("payload").filter(|p| p.is_object() && p.to_string().len() <= MAX_PAYLOAD).cloned(),
                     ago: e.get("ago").and_then(Value::as_i64).unwrap_or(0).clamp(0, LONGEST_DELAY),
+                    id: short(e.get("id"), 40),
                 })
             })
             .collect(),
@@ -80,7 +92,11 @@ pub fn parse(body: &[u8], source: Source) -> Option<Batch> {
         session: short(object.get("session"), 64),
         user: short(object.get("user"), 80),
         platform: short(object.get("platform"), 24),
+        version: short(object.get("version"), 24),
         build: short(object.get("build"), 24),
+        os: short(object.get("os"), 40),
+        device: short(object.get("device"), 60),
+        display: short(object.get("display"), 24),
         events,
     };
     (source == Source::Server || (batch.install.is_some() && batch.session.is_some())).then_some(batch)

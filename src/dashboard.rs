@@ -7,11 +7,13 @@ const PAGE: &str = include_str!("dashboard.html");
 pub struct DashboardConfig {
     pub title: String,
     pub token_key: Option<String>,
+    /// Keep a pasted token in `localStorage` rather than for the tab only: for a fixed admin secret.
+    pub remember: bool,
 }
 
 impl DashboardConfig {
     pub fn page(&self) -> String {
-        let config = serde_json::json!({ "title": self.title, "tokenKey": self.token_key });
+        let config = serde_json::json!({ "title": self.title, "tokenKey": self.token_key, "remember": self.remember });
         let safe = config.to_string().replace('<', "\\u003c");
         PAGE.replace("/*CONFIG*/{}", &safe).replace("<title>Analytics</title>", &format!("<title>{}</title>", escape(&self.title)))
     }

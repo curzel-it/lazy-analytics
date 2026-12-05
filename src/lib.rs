@@ -16,10 +16,10 @@ mod report;
 mod server;
 mod store;
 
-pub use admin::{AdminCheck, Forward};
+pub use admin::{AdminCheck, Forward, Token};
 pub use dashboard::DashboardConfig;
 pub use events::{parse, Batch, Event, Source};
 pub use http::{Request, Response};
-pub use report::{recent, report, Window};
+pub use report::{recent, report, session, Window};
 pub use server::Server;
 pub use store::{open, Store};

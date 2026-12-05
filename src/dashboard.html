@@ -81,6 +81,8 @@
   select { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--hairline); border-radius: 8px; padding: 4px 8px; }
   table.events td, table.events th { text-align: left; }
   td.payload { white-space: normal; min-width: 280px; }
+  button.link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline dotted; cursor: pointer; font: inherit; }
+  .session { border-bottom: 1px solid var(--grid); padding-bottom: 12px; margin-bottom: 12px; }
   td.payload code { font-size: 12px; color: var(--text-secondary); word-break: break-word; }
   .gate { max-width: 420px; margin: 12vh auto; }
   .gate form { display: flex; gap: 8px; margin-top: 12px; }
@@ -101,6 +103,8 @@
 const config = /*CONFIG*/{};
 const ranges = [7, 30, 90, 365];
 const tokenSession = "lazy-analytics-token";
+// with a fixed admin secret there is no login to fall back on, so the pasted token is kept for good
+const store = config.remember ? localStorage : sessionStorage;
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -127,10 +131,10 @@ let days = Number(new URLSearchParams(location.search).get("days")) || 30;
 function token() {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
   if (fromHash) {
-    sessionStorage.setItem(tokenSession, fromHash);
+    store.setItem(tokenSession, fromHash);
     history.replaceState(null, "", location.pathname + location.search);
   }
-  const kept = sessionStorage.getItem(tokenSession);
+  const kept = store.getItem(tokenSession);
   if (kept) return kept;
   if (!config.tokenKey) return null;
   const raw = localStorage.getItem(config.tokenKey);
@@ -149,7 +153,7 @@ function gate(message) {
   const form = el("form", {}, input, el("button", { type: "submit", textContent: "Open" }));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    sessionStorage.setItem(tokenSession, input.value.trim());
+    store.setItem(tokenSession, input.value.trim());
     load();
   });
   $("main").replaceChildren(el("div", { className: "gate card" }, el("h2", { textContent: "Admins only" }), message ? el("p", { className: "error", textContent: message }) : null, el("p", { textContent: config.tokenKey ? "Log in as an admin on this site first, or paste an admin's session token." : "Paste an admin's session token." }), form));
@@ -254,7 +258,34 @@ function explorer(names) {
     recentName = select.value;
     loadRecent();
   });
-  return card("Latest events", el("div", { className: "filters" }, select), el("div", { className: "scroll", id: "recent" }));
+  return card("Latest events", el("div", { id: "session" }), el("div", { className: "filters" }, select), el("div", { className: "scroll", id: "recent" }));
+}
+
+function sessionLink(id) {
+  const button = el("button", { type: "button", className: "link", textContent: id.slice(0, 8), title: `Every event of session ${id}` });
+  button.addEventListener("click", () => showSession(id));
+  return button;
+}
+
+// One session, start to end: where it ran and its events in order, each at its time into the session.
+async function showSession(id) {
+  const box = $("session");
+  const response = await fetch(`api/session?id=${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token()}` } });
+  if (!response.ok) return box.replaceChildren(el("p", { className: "error", textContent: `Could not load the session: HTTP ${response.status}` }));
+  const s = await response.json();
+  const close = el("button", { type: "button", textContent: "Close" });
+  close.addEventListener("click", () => box.replaceChildren());
+  const where = [s.platform, s.version && `${s.version}${s.build ? ` (${s.build})` : ""}`, s.os, s.device, s.display].filter(Boolean).join(" · ");
+  const head = el("tr", {}, ...["Into session", "Event", "Payload"].map((h) => el("th", { textContent: h })));
+  const rows = s.events.map((e) => el("tr", {}, el("td", { textContent: `+${duration((e.at - s.startedAt) / 1000)}`, title: when(e.at) }), el("td", { textContent: e.name }), el("td", { className: "payload" }, el("code", { textContent: e.payload ? JSON.stringify(e.payload) : "" }))));
+  box.replaceChildren(
+    el("div", { className: "session" },
+      el("div", { className: "filters" }, el("strong", { textContent: `Session ${id.slice(0, 8)}` }), " ", close),
+      el("p", { className: "numbers", textContent: `${when(s.startedAt)} · ${duration((s.lastSeenAt - s.startedAt) / 1000)} · ${where || "unknown device"} · install ${s.install.slice(0, 8)}` }),
+      s.events.length ? el("div", { className: "scroll" }, el("table", { className: "events" }, el("thead", {}, head), el("tbody", {}, ...rows))) : el("p", { className: "empty", textContent: "No events, only heartbeats." }),
+    ),
+  );
+  box.scrollIntoView({ block: "nearest" });
 }
 
 async function loadRecent() {
@@ -266,7 +297,7 @@ async function loadRecent() {
   if (!events.length) return box.replaceChildren(el("p", { className: "empty", textContent: "Nothing yet." }));
   const head = el("tr", {}, ...["Time", "Event", "User", "Session", "Source", "Payload"].map((h) => el("th", { textContent: h })));
   const rows = events.map((e) =>
-    el("tr", {}, el("td", { textContent: when(e.at) }), el("td", { textContent: e.name }), el("td", { textContent: e.user ?? "–" }), el("td", { textContent: e.session ? e.session.slice(0, 8) : "–", title: e.session ?? "" }), el("td", { textContent: e.source }), el("td", { className: "payload" }, el("code", { textContent: e.payload ? JSON.stringify(e.payload) : "" }))),
+    el("tr", {}, el("td", { textContent: when(e.at) }), el("td", { textContent: e.name }), el("td", { textContent: e.user ?? "–" }), el("td", {}, e.session ? sessionLink(e.session) : "–"), el("td", { textContent: e.source }), el("td", { className: "payload" }, el("code", { textContent: e.payload ? JSON.stringify(e.payload) : "" }))),
   );
   box.replaceChildren(el("table", { className: "events" }, el("thead", {}, head), el("tbody", {}, ...rows)));
 }
@@ -312,7 +343,9 @@ function render(report) {
       ...eventCharts,
       ...paramCards,
       card("Platforms", ranking(report.platforms.map((p) => ({ name: p.key, count: p.sessions, installs: p.installs })))),
-      card("Builds", ranking(report.builds.map((p) => ({ name: p.key, count: p.sessions, installs: p.installs })))),
+      ...[["App versions", report.versions ?? report.builds], ["Systems", report.systems], ["Devices", report.devices], ["Displays", report.displays]]
+        .filter(([, list]) => list && list.some((p) => p.key !== "?"))
+        .map(([title, list]) => card(title, ranking(list.map((p) => ({ name: p.key, count: p.sessions, installs: p.installs }))))),
     ),
     card("All days", dailyTable(report, names)),
     explorer([...new Set([...Object.keys(server), ...Object.keys(client)])].sort()),
@@ -328,7 +361,7 @@ async function load() {
   try {
     const response = await fetch(`api/report?days=${days}&tz=${-new Date().getTimezoneOffset()}`, { headers: { Authorization: `Bearer ${auth}` } });
     if (response.status === 403) {
-      sessionStorage.removeItem(tokenSession);
+      store.removeItem(tokenSession);
       return gate("That session is not an admin's.");
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
